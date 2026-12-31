@@ -1,4 +1,4 @@
-# Soundboard (PWA)
+# Soundboards
 
 Una **Progressive Web App (PWA)** sencilla, rápida y **100% offline** para crear soundboards personalizados con tus propios sonidos, sin dependencias externas ni backend.
 
