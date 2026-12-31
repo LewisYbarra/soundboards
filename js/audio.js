@@ -14,7 +14,18 @@ class SoundAudioEngine {
     this.active = new Map(); // soundId -> Set<entry>
     this.listeners = new Set();
     this.playGeneration = 0;
+    this.stopAllGen = 0;
+    this.soundGen = new Map(); // soundId -> generation counter
+    this.loadingCounts = new Map(); // soundId -> active load count
     this.rafId = null;
+  }
+
+  _bumpSoundGen(soundId) {
+    this.soundGen.set(soundId, (this.soundGen.get(soundId) || 0) + 1);
+  }
+
+  isPlayingOrLoading(soundId) {
+    return this.isPlaying(soundId) || (this.loadingCounts.get(soundId) || 0) > 0;
   }
 
   ensureUnlocked() {
@@ -27,7 +38,7 @@ class SoundAudioEngine {
         this.masterGain.connect(this.ctx.destination);
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
       this.ctx.resume().catch(() => {});
     }
   }
@@ -36,12 +47,38 @@ class SoundAudioEngine {
     const clamped = Math.max(0, Math.min(1, Number(volume) || 0));
     this.masterVolume = clamped;
     if (this.masterGain && this.ctx) {
+      this.masterGain.gain.value = clamped;
       this.masterGain.gain.setValueAtTime(clamped, this.ctx.currentTime);
     }
     for (const entries of this.active.values()) {
       for (const entry of entries) {
         if (entry.type === 'html' && entry.audio) {
           entry.audio.volume = Math.max(0, Math.min(1, clamped * entry.soundVolume));
+        }
+      }
+    }
+  }
+
+  updateSoundParams(soundId, { volume, loop } = {}) {
+    const entries = this.active.get(soundId);
+    if (!entries) return;
+    for (const entry of entries) {
+      if (volume !== undefined) {
+        const soundVolume = Math.max(0, Math.min(1.5, Number(volume)));
+        entry.soundVolume = soundVolume;
+        if (entry.type === 'webaudio' && entry.gain) {
+          entry.gain.gain.value = soundVolume;
+        } else if (entry.type === 'html' && entry.audio) {
+          entry.audio.volume = Math.max(0, Math.min(1, this.masterVolume * soundVolume));
+        }
+      }
+      if (loop !== undefined) {
+        const loopBool = Boolean(loop);
+        entry.loop = loopBool;
+        if (entry.type === 'webaudio' && entry.source) {
+          entry.source.loop = loopBool;
+        } else if (entry.type === 'html' && entry.audio) {
+          entry.audio.loop = loopBool;
         }
       }
     }
@@ -84,7 +121,12 @@ class SoundAudioEngine {
           progressById[soundId] = latest.loop
             ? (elapsed % latest.duration) / latest.duration
             : Math.min(1, elapsed / latest.duration);
-        } else if (latest.type === 'html' && latest.audio && latest.audio.duration > 0) {
+        } else if (
+          latest.type === 'html' &&
+          latest.audio &&
+          Number.isFinite(latest.audio.duration) &&
+          latest.audio.duration > 0
+        ) {
           progressById[soundId] = Math.min(1, latest.audio.currentTime / latest.audio.duration);
         } else {
           progressById[soundId] = 0;
@@ -186,6 +228,7 @@ class SoundAudioEngine {
   }
 
   stop(soundId) {
+    this._bumpSoundGen(soundId);
     const entries = this.active.get(soundId);
     if (!entries) return;
     for (const entry of [...entries]) {
@@ -197,6 +240,7 @@ class SoundAudioEngine {
 
   stopAll() {
     this.playGeneration += 1;
+    this.stopAllGen += 1;
     for (const [, entries] of this.active.entries()) {
       for (const entry of [...entries]) {
         this._stopEntry(entry);
@@ -209,7 +253,7 @@ class SoundAudioEngine {
   async toggle(sound) {
     // Unlock AudioContext synchronously during user gesture before any await
     this.ensureUnlocked();
-    if (this.isPlaying(sound.id)) {
+    if (this.isPlayingOrLoading(sound.id)) {
       if (this.tapPlayingBehavior === 'stop') {
         this.stop(sound.id);
         return;
@@ -223,6 +267,13 @@ class SoundAudioEngine {
     this.ensureUnlocked();
 
     const gen = ++this.playGeneration;
+    const stopAllGen = this.stopAllGen;
+    const soundGen = this.soundGen.get(sound.id) || 0;
+    const isStale = () =>
+      stopAllGen !== this.stopAllGen ||
+      (this.soundGen.get(sound.id) || 0) !== soundGen ||
+      (this.playbackMode === 'single' && gen !== this.playGeneration);
+
     if (this.playbackMode === 'single') {
       // Stop existing sounds immediately for crisp response
       for (const [, entries] of this.active.entries()) {
@@ -235,117 +286,121 @@ class SoundAudioEngine {
     }
 
     const soundVolume = Math.max(0, Math.min(1.5, Number(sound.volume ?? 1)));
+    this.loadingCounts.set(sound.id, (this.loadingCounts.get(sound.id) || 0) + 1);
 
-    // Fast path: decoded buffer already cached
-    let buffer = this.bufferCache.get(sound.id);
-    let record = null;
+    try {
+      // Fast path: decoded buffer already cached
+      let buffer = this.bufferCache.get(sound.id);
+      let record = null;
 
-    if (!buffer) {
-      record = await getSoundAudio(sound.id);
-      if (!record || !record.data) {
-        throw new Error('No se encontró el archivo de audio para este sonido.');
+      if (!buffer) {
+        record = await getSoundAudio(sound.id);
+        if (!record || !record.data) {
+          throw new Error('No se encontró el archivo de audio para este sonido.');
+        }
+        if (isStale()) return;
+
+        if (this.ctx) {
+          try {
+            const copy = record.data.slice(0);
+            buffer = await this.ctx.decodeAudioData(copy);
+            this._touchCache(sound.id, buffer);
+          } catch {
+            buffer = null;
+          }
+        }
+      } else {
+        this._touchCache(sound.id, buffer);
       }
-      if (this.playbackMode === 'single' && gen !== this.playGeneration) {
+
+      if (isStale()) return;
+
+      if (buffer && this.ctx && this.masterGain) {
+        const source = this.ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = Boolean(sound.loop);
+
+        const gain = this.ctx.createGain();
+        gain.gain.value = soundVolume;
+
+        source.connect(gain);
+        gain.connect(this.masterGain);
+
+        const entry = {
+          type: 'webaudio',
+          source,
+          gain,
+          loop: Boolean(sound.loop),
+          duration: buffer.duration || 0,
+          startedAt: performance.now(),
+          soundVolume,
+          stopped: false,
+        };
+
+        source.onended = () => {
+          if (entry.stopped) return;
+          entry.stopped = true;
+          try {
+            source.disconnect();
+            gain.disconnect();
+          } catch {
+            // ignore
+          }
+          this._unregisterEntry(sound.id, entry);
+        };
+
+        this._registerEntry(sound.id, entry);
+        source.start(0);
         return;
       }
 
-      if (this.ctx) {
-        try {
-          const copy = record.data.slice(0);
-          buffer = await this.ctx.decodeAudioData(copy);
-          this._touchCache(sound.id, buffer);
-        } catch {
-          buffer = null;
+      // Fallback: HTMLAudioElement for exotic codecs
+      if (!record) {
+        record = await getSoundAudio(sound.id);
+        if (!record || !record.data) {
+          throw new Error('No se encontró el archivo de audio para este sonido.');
         }
       }
-    } else {
-      this._touchCache(sound.id, buffer);
-    }
+      if (isStale()) return;
 
-    if (this.playbackMode === 'single' && gen !== this.playGeneration) {
-      return;
-    }
-
-    if (buffer && this.ctx && this.masterGain) {
-      const source = this.ctx.createBufferSource();
-      source.buffer = buffer;
-      source.loop = Boolean(sound.loop);
-
-      const gain = this.ctx.createGain();
-      gain.gain.value = soundVolume;
-
-      source.connect(gain);
-      gain.connect(this.masterGain);
+      const blob = new Blob([record.data], { type: record.mimeType || sound.mimeType || 'audio/mpeg' });
+      const objectUrl = URL.createObjectURL(blob);
+      const audio = new Audio(objectUrl);
+      audio.loop = Boolean(sound.loop);
+      audio.volume = Math.max(0, Math.min(1, this.masterVolume * soundVolume));
 
       const entry = {
-        type: 'webaudio',
-        source,
-        gain,
-        loop: Boolean(sound.loop),
-        duration: buffer.duration || 0,
-        startedAt: performance.now(),
+        type: 'html',
+        audio,
+        objectUrl,
         soundVolume,
         stopped: false,
       };
 
-      source.onended = () => {
+      const cleanup = () => {
         if (entry.stopped) return;
         entry.stopped = true;
-        try {
-          source.disconnect();
-          gain.disconnect();
-        } catch {
-          // ignore
-        }
+        URL.revokeObjectURL(objectUrl);
         this._unregisterEntry(sound.id, entry);
       };
 
+      audio.addEventListener('ended', cleanup, { once: true });
+      audio.addEventListener('error', cleanup, { once: true });
+
       this._registerEntry(sound.id, entry);
-      source.start(0);
-      return;
-    }
-
-    // Fallback: HTMLAudioElement for exotic codecs
-    if (!record) {
-      record = await getSoundAudio(sound.id);
-      if (!record || !record.data) {
-        throw new Error('No se encontró el archivo de audio para este sonido.');
+      try {
+        await audio.play();
+      } catch (err) {
+        cleanup();
+        throw err;
       }
-    }
-    if (this.playbackMode === 'single' && gen !== this.playGeneration) {
-      return;
-    }
-
-    const blob = new Blob([record.data], { type: record.mimeType || sound.mimeType || 'audio/mpeg' });
-    const objectUrl = URL.createObjectURL(blob);
-    const audio = new Audio(objectUrl);
-    audio.loop = Boolean(sound.loop);
-    audio.volume = Math.max(0, Math.min(1, this.masterVolume * soundVolume));
-
-    const entry = {
-      type: 'html',
-      audio,
-      objectUrl,
-      soundVolume,
-      stopped: false,
-    };
-
-    const cleanup = () => {
-      if (entry.stopped) return;
-      entry.stopped = true;
-      URL.revokeObjectURL(objectUrl);
-      this._unregisterEntry(sound.id, entry);
-    };
-
-    audio.addEventListener('ended', cleanup, { once: true });
-    audio.addEventListener('error', cleanup, { once: true });
-
-    this._registerEntry(sound.id, entry);
-    try {
-      await audio.play();
-    } catch (err) {
-      cleanup();
-      throw err;
+    } finally {
+      const remaining = (this.loadingCounts.get(sound.id) || 1) - 1;
+      if (remaining <= 0) {
+        this.loadingCounts.delete(sound.id);
+      } else {
+        this.loadingCounts.set(sound.id, remaining);
+      }
     }
   }
 

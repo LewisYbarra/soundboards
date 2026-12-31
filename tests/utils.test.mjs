@@ -9,6 +9,7 @@ import {
   filterSounds,
   sanitizeDownloadName,
   getExtensionFromMime,
+  isSupportedAudioFile,
 } from '../js/utils.js';
 
 test('escapeHtml escapes dangerous HTML characters', () => {
@@ -96,5 +97,21 @@ test('sanitizeDownloadName and getExtensionFromMime', () => {
   assert.equal(getExtensionFromMime('audio/webm;codecs=opus', 'x.bin'), 'webm');
   assert.equal(getExtensionFromMime('audio/mpeg', 'clip'), 'mp3');
   assert.equal(getExtensionFromMime('application/octet-stream', 'voz.m4a'), 'm4a');
+  assert.equal(getExtensionFromMime('video/mp4', 'clip'), 'm4a');
+  assert.equal(getExtensionFromMime('audio/3gpp', 'nota'), '3gp');
+  assert.equal(getExtensionFromMime('audio/amr', 'voz'), 'amr');
+  assert.equal(getExtensionFromMime('audio/x-caf', 'ios'), 'caf');
   assert.equal(getExtensionFromMime('', ''), 'bin');
+});
+
+test('isSupportedAudioFile handles mobile MIME quirks and strict mode', () => {
+  assert.equal(isSupportedAudioFile({ name: 'voz.mp3', type: 'audio/mpeg' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'nota.opus', type: '' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'grabacion.3gp', type: 'video/3gpp' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'audio.amr', type: 'application/octet-stream' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'document_1234', type: '' }), true);
+  assert.equal(isSupportedAudioFile({ name: 'document_1234', type: '' }, { strict: true }), false);
+  assert.equal(isSupportedAudioFile({ name: 'foto.jpg', type: '' }), false);
+  assert.equal(isSupportedAudioFile({ name: 'manual.pdf', type: 'application/octet-stream' }), false);
+  assert.equal(isSupportedAudioFile({ name: 'backup.zip', type: '' }), false);
 });

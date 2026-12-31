@@ -1,4 +1,4 @@
-const CACHE_NAME = 'soundboards-shell-v2';
+const CACHE_NAME = 'soundboards-shell-v3';
 
 const APP_SHELL = [
   './',
@@ -23,7 +23,9 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
+      .then((cache) =>
+        cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: 'reload' })))
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -49,6 +51,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.endsWith('/sw.js')) return;
 
   event.respondWith(
     caches.match(request).then((cached) => {

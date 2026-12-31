@@ -1,4 +1,4 @@
-import { createZip, parseZip } from './zip.js';
+import { createZip, parseZipAsync } from './zip.js';
 import {
   getAllBoards,
   getBoard,
@@ -23,7 +23,7 @@ function triggerBlobDownload(blob, fileName) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 export async function exportBoardsBackup(boardIds = null) {
@@ -135,7 +135,7 @@ export async function shareBoard(boardId) {
 
 export async function importBackupFile(file) {
   const buffer = await file.arrayBuffer();
-  const entries = parseZip(buffer);
+  const entries = await parseZipAsync(buffer);
   const entryMap = new Map(entries.map((e) => [e.name, e.data]));
 
   const manifestBytes = entryMap.get('manifest.json');

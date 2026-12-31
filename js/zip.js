@@ -137,12 +137,7 @@ export function createZip(entries) {
   return output;
 }
 
-/**
- * Parses an uncompressed (STORE) ZIP archive and validates CRC-32 checksums.
- * @param {Uint8Array | ArrayBuffer} input
- * @returns {Array<{ name: string, data: Uint8Array }>}
- */
-export function parseZip(input) {
+function readZipDirectory(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (bytes.length < 22) {
     throw new Error('El archivo ZIP es demasiado pequeño o está corrupto.');
@@ -172,7 +167,7 @@ export function parseZip(input) {
     throw new Error('El directorio central del ZIP está truncado.');
   }
 
-  const entries = [];
+  const records = [];
   let cursor = centralDirOffset;
 
   for (let i = 0; i < totalEntries; i++) {
@@ -181,10 +176,6 @@ export function parseZip(input) {
     }
 
     const compression = view.getUint16(cursor + 10, true);
-    if (compression !== 0) {
-      throw new Error('Solo se admiten copias de seguridad ZIP sin compresión (STORE).');
-    }
-
     const expectedCrc = view.getUint32(cursor + 16, true);
     const compressedSize = view.getUint32(cursor + 20, true);
     const uncompressedSize = view.getUint32(cursor + 24, true);
@@ -192,10 +183,6 @@ export function parseZip(input) {
     const extraLen = view.getUint16(cursor + 30, true);
     const commentLen = view.getUint16(cursor + 32, true);
     const localHeaderOffset = view.getUint32(cursor + 42, true);
-
-    if (compressedSize !== uncompressedSize) {
-      throw new Error('Tamaño incoherente en entrada ZIP.');
-    }
 
     const nameStart = cursor + 46;
     if (nameStart + nameLen > bytes.length) {
@@ -212,19 +199,115 @@ export function parseZip(input) {
     const localNameLen = view.getUint16(localHeaderOffset + 26, true);
     const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-    const dataEnd = dataStart + uncompressedSize;
+    const dataEnd = dataStart + compressedSize;
 
     if (dataEnd > bytes.length) {
       throw new Error(`Datos truncados para "${name}".`);
     }
 
-    const data = bytes.slice(dataStart, dataEnd);
-    const actualCrc = crc32(data);
-    if (actualCrc !== expectedCrc) {
-      throw new Error(`Suma CRC-32 incorrecta para "${name}". El archivo puede estar dañado.`);
+    records.push({
+      name,
+      compression,
+      expectedCrc,
+      compressedSize,
+      uncompressedSize,
+      dataStart,
+      dataEnd,
+    });
+  }
+
+  return { bytes, records };
+}
+
+async function inflateRaw(compressedBytes) {
+  if (typeof globalThis.DecompressionStream !== 'function') {
+    throw new Error('Tu navegador no admite copias ZIP comprimidas (DEFLATE).');
+  }
+  const ds = new globalThis.DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  const writePromise = writer.write(compressedBytes).then(() => writer.close());
+  const reader = ds.readable.getReader();
+  const chunks = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  await writePromise;
+
+  const output = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output;
+}
+
+/**
+ * Parses an uncompressed (STORE) ZIP archive and validates CRC-32 checksums.
+ * @param {Uint8Array | ArrayBuffer} input
+ * @returns {Array<{ name: string, data: Uint8Array }>}
+ */
+export function parseZip(input) {
+  const { bytes, records } = readZipDirectory(input);
+  const entries = [];
+
+  for (const rec of records) {
+    if (rec.compression !== 0) {
+      throw new Error('Solo se admiten copias de seguridad ZIP sin compresión (STORE).');
+    }
+    if (rec.compressedSize !== rec.uncompressedSize) {
+      throw new Error('Tamaño incoherente en entrada ZIP.');
     }
 
-    entries.push({ name, data });
+    const data = bytes.slice(rec.dataStart, rec.dataEnd);
+    const actualCrc = crc32(data);
+    if (actualCrc !== rec.expectedCrc) {
+      throw new Error(`Suma CRC-32 incorrecta para "${rec.name}". El archivo puede estar dañado.`);
+    }
+
+    entries.push({ name: rec.name, data });
+  }
+
+  return entries;
+}
+
+/**
+ * Parses STORE (0) and DEFLATE (8) ZIP archives and validates CRC-32 checksums.
+ * @param {Uint8Array | ArrayBuffer} input
+ * @returns {Promise<Array<{ name: string, data: Uint8Array }>>}
+ */
+export async function parseZipAsync(input) {
+  const { bytes, records } = readZipDirectory(input);
+  const entries = [];
+
+  for (const rec of records) {
+    let data;
+    if (rec.compression === 0) {
+      if (rec.compressedSize !== rec.uncompressedSize) {
+        throw new Error('Tamaño incoherente en entrada ZIP.');
+      }
+      data = bytes.slice(rec.dataStart, rec.dataEnd);
+    } else if (rec.compression === 8) {
+      const compressed = bytes.slice(rec.dataStart, rec.dataEnd);
+      data = await inflateRaw(compressed);
+      if (data.byteLength !== rec.uncompressedSize) {
+        throw new Error(`Tamaño descomprimido incoherente para "${rec.name}".`);
+      }
+    } else {
+      throw new Error(`Método de compresión ZIP no compatible (${rec.compression}) para "${rec.name}".`);
+    }
+
+    const actualCrc = crc32(data);
+    if (actualCrc !== rec.expectedCrc) {
+      throw new Error(`Suma CRC-32 incorrecta para "${rec.name}". El archivo puede estar dañado.`);
+    }
+
+    entries.push({ name: rec.name, data });
   }
 
   return entries;

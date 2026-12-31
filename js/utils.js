@@ -90,18 +90,51 @@ export function sanitizeDownloadName(name) {
 const MIME_EXTENSION_MAP = {
   'audio/mpeg': 'mp3',
   'audio/mp3': 'mp3',
+  'audio/mpeg3': 'mp3',
+  'audio/x-mpeg-3': 'mp3',
   'audio/wav': 'wav',
   'audio/wave': 'wav',
   'audio/x-wav': 'wav',
   'audio/ogg': 'ogg',
+  'application/ogg': 'ogg',
   'audio/opus': 'opus',
   'audio/webm': 'webm',
   'audio/mp4': 'm4a',
+  'video/mp4': 'm4a',
+  'audio/mp4a-latm': 'm4a',
   'audio/x-m4a': 'm4a',
   'audio/aac': 'aac',
   'audio/flac': 'flac',
   'audio/x-flac': 'flac',
+  'audio/3gpp': '3gp',
+  'video/3gpp': '3gp',
+  'audio/3gpp2': '3g2',
+  'video/3gpp2': '3g2',
+  'audio/amr': 'amr',
+  'audio/aiff': 'aiff',
+  'audio/x-aiff': 'aiff',
+  'audio/x-caf': 'caf',
+  'audio/x-ms-wma': 'wma',
 };
+
+const AUDIO_EXT_RE = /\.(mp3|wav|wave|ogg|oga|opus|m4a|m4b|mp4|aac|flac|webm|weba|3gp|3ga|3g2|amr|awb|caf|aif|aiff|aifc|wma|mka|mid|midi)$/i;
+const NON_AUDIO_EXT_RE = /\.(zip|json|txt|pdf|jpg|jpeg|png|gif|webp|svg|html|css|js|mjs|apk|exe|doc|docx|xls|xlsx)$/i;
+const MOBILE_MEDIA_CONTAINER_MIMES = new Set(['video/mp4', 'video/3gpp', 'video/3gpp2', 'video/webm']);
+
+export function isSupportedAudioFile(file, { strict = false } = {}) {
+  if (!file || typeof file.name !== 'string') return false;
+  const mime = String(file.type || '').split(';')[0].trim().toLowerCase();
+  if (mime.startsWith('audio/') || mime === 'application/ogg') return true;
+  if (AUDIO_EXT_RE.test(file.name)) return true;
+  if (strict) return false;
+  if (MOBILE_MEDIA_CONTAINER_MIMES.has(mime)) {
+    return !NON_AUDIO_EXT_RE.test(file.name);
+  }
+  if (mime === '' || mime === 'application/octet-stream') {
+    return !NON_AUDIO_EXT_RE.test(file.name);
+  }
+  return false;
+}
 
 export function getExtensionFromMime(mimeType, fallbackFileName = '') {
   const normalizedMime = String(mimeType ?? '')

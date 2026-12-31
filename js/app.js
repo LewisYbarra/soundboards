@@ -5,6 +5,8 @@ import {
   formatDuration,
   sortSounds,
   filterSounds,
+  isSupportedAudioFile,
+  getExtensionFromMime,
 } from './utils.js';
 import {
   getAllBoards,
@@ -30,6 +32,7 @@ import {
 import { AudioRecorder, isRecordingSupported } from './recorder.js';
 
 const SETTINGS_KEY = 'soundboard_settings_v1';
+const AUDIO_ACCEPT_ATTR = 'audio/*,.mp3,.wav,.ogg,.opus,.m4a,.aac,.flac,.webm,.3gp,.amr,.caf,.wma,.aiff';
 const ACCENT_COLORS = [
   { id: null, label: 'Ninguno', hex: null },
   { id: '#7aa2f7', label: 'Azul', hex: '#7aa2f7' },
@@ -95,7 +98,8 @@ const state = {
   replacingSoundId: null,
   playingIds: new Set(),
   progressById: {},
-  suppressNextClick: false,
+  suppressTileClickUntil: 0,
+  lastLongPress: { id: null, at: 0 },
   dragSourceId: null,
 };
 
@@ -185,6 +189,7 @@ function navigateToBoard(boardId) {
 }
 
 async function syncRoute() {
+  resetDropOverlay();
   closeMenu();
   closeDrawer();
   closeModal();
@@ -192,6 +197,7 @@ async function syncRoute() {
   state.searchQuery = '';
   state.editMode = false;
 
+  const prevBoardId = state.currentBoardId;
   await refreshBoardsAndCounts();
   const route = parseRoute();
 
@@ -204,6 +210,10 @@ async function syncRoute() {
     if (route.view === 'board') {
       window.location.replace('#/');
     }
+  }
+
+  if (prevBoardId && prevBoardId !== state.currentBoardId) {
+    audioEngine.stopAll();
   }
 
   render();
@@ -283,11 +293,80 @@ function renderHomeView() {
   `;
 }
 
-function renderBoardView(board) {
-  const visibleSounds = getVisibleSounds();
+function buildSoundGridHtml(board, visibleSounds) {
   const cols = [2, 3, 4].includes(board.columns) ? board.columns : 3;
   const desktopCols = Math.min(5, cols + 1);
   const wideCols = Math.min(6, cols + 2);
+  const canReorder = state.editMode && !state.searchQuery.trim();
+
+  return `
+    <div
+      class="sound-grid"
+      style="--cols:${cols};--cols-desktop:${desktopCols};--cols-wide:${wideCols};"
+    >
+      ${visibleSounds
+        .map((sound, index) => {
+          const isPlaying = state.playingIds.has(sound.id);
+          const progress = isPlaying ? Math.round((state.progressById[sound.id] || 0) * 100) : 0;
+          const accentStyle = sound.color ? ` style="--tile-accent:${escapeHtml(sound.color)}"` : '';
+          const colorClass = sound.color ? ' has-color' : '';
+          const playingClass = isPlaying ? ' is-playing' : '';
+
+          if (state.editMode) {
+            return `
+              <div
+                class="sound-tile is-edit-mode${colorClass}${playingClass}"
+                data-sound-id="${escapeHtml(sound.id)}"
+                ${canReorder ? 'draggable="true"' : ''}
+                ${accentStyle}
+              >
+                ${sound.loop ? `<span class="sound-tile-loop-badge" title="En bucle">${icons.loop}</span>` : ''}
+                <button
+                  type="button"
+                  class="sound-tile-main-btn"
+                  data-edit-sound-id="${escapeHtml(sound.id)}"
+                  aria-label="Editar ${escapeHtml(sound.name)}"
+                >
+                  <span class="sound-tile-icon">${isPlaying ? icons.stop : icons.play}</span>
+                  <span class="sound-tile-label">${escapeHtml(sound.name)}</span>
+                </button>
+                <div class="sound-tile-edit-controls">
+                  <button type="button" class="sound-tile-mini-btn" data-move-sound="left" data-move-id="${escapeHtml(sound.id)}" title="Mover a la izquierda" aria-label="Mover a la izquierda" ${!canReorder || index === 0 ? 'disabled' : ''}>${icons.arrowLeft}</button>
+                  <button type="button" class="sound-tile-mini-btn" data-edit-sound-id="${escapeHtml(sound.id)}" title="Editar sonido" aria-label="Editar sonido">${icons.pencil}</button>
+                  <button type="button" class="sound-tile-mini-btn" data-move-sound="right" data-move-id="${escapeHtml(sound.id)}" title="Mover a la derecha" aria-label="Mover a la derecha" ${!canReorder || index === visibleSounds.length - 1 ? 'disabled' : ''}>${icons.arrowRight}</button>
+                </div>
+                <span class="sound-tile-progress" aria-hidden="true">
+                  <span class="sound-tile-progress-bar" style="width:${progress}%"></span>
+                </span>
+              </div>
+            `;
+          }
+
+          return `
+            <button
+              type="button"
+              class="sound-tile${colorClass}${playingClass}"
+              data-sound-id="${escapeHtml(sound.id)}"
+              ${accentStyle}
+              aria-label="${escapeHtml(sound.name)}"
+              aria-pressed="${isPlaying ? 'true' : 'false'}"
+            >
+              ${sound.loop ? `<span class="sound-tile-loop-badge" title="En bucle">${icons.loop}</span>` : ''}
+              <span class="sound-tile-icon">${isPlaying ? icons.stop : icons.play}</span>
+              <span class="sound-tile-label">${escapeHtml(sound.name)}</span>
+              <span class="sound-tile-progress" aria-hidden="true">
+                <span class="sound-tile-progress-bar" style="width:${progress}%"></span>
+              </span>
+            </button>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function renderBoardView(board) {
+  const visibleSounds = getVisibleSounds();
   const isPlayingAny = state.playingIds.size > 0;
 
   const topbarHtml = state.searchOpen
@@ -372,51 +451,7 @@ function renderBoardView(board) {
       </div>
     `;
   } else {
-    bodyHtml = `
-      <div
-        class="sound-grid"
-        style="--cols:${cols};--cols-desktop:${desktopCols};--cols-wide:${wideCols};"
-      >
-        ${visibleSounds
-          .map((sound, index) => {
-            const isPlaying = state.playingIds.has(sound.id);
-            const progress = isPlaying ? Math.round((state.progressById[sound.id] || 0) * 100) : 0;
-            const accentStyle = sound.color ? ` style="--tile-accent:${escapeHtml(sound.color)}"` : '';
-            const colorClass = sound.color ? ' has-color' : '';
-            const playingClass = isPlaying ? ' is-playing' : '';
-            const draggableAttr = state.editMode ? ' draggable="true"' : '';
-
-            return `
-              <button
-                type="button"
-                class="sound-tile${colorClass}${playingClass}"
-                data-sound-id="${escapeHtml(sound.id)}"
-                ${draggableAttr}
-                ${accentStyle}
-                aria-label="${escapeHtml(sound.name)}"
-                aria-pressed="${isPlaying ? 'true' : 'false'}"
-              >
-                ${sound.loop ? `<span class="sound-tile-loop-badge" title="En bucle">${icons.loop}</span>` : ''}
-                <span class="sound-tile-icon">${isPlaying ? icons.stop : icons.play}</span>
-                <span class="sound-tile-label">${escapeHtml(sound.name)}</span>
-                ${state.editMode
-                  ? `
-                    <span class="sound-tile-edit-controls">
-                      <span class="sound-tile-mini-btn" role="button" tabindex="0" data-move-sound="left" data-move-id="${escapeHtml(sound.id)}" title="Mover a la izquierda" aria-disabled="${index === 0 ? 'true' : 'false'}">${icons.arrowLeft}</span>
-                      <span class="sound-tile-mini-btn" role="button" tabindex="0" data-edit-sound-id="${escapeHtml(sound.id)}" title="Editar sonido">${icons.pencil}</span>
-                      <span class="sound-tile-mini-btn" role="button" tabindex="0" data-move-sound="right" data-move-id="${escapeHtml(sound.id)}" title="Mover a la derecha" aria-disabled="${index === visibleSounds.length - 1 ? 'true' : 'false'}">${icons.arrowRight}</span>
-                    </span>
-                  `
-                  : ''}
-                <span class="sound-tile-progress" aria-hidden="true">
-                  <span class="sound-tile-progress-bar" style="width:${progress}%"></span>
-                </span>
-              </button>
-            `;
-          })
-          .join('')}
-      </div>
-    `;
+    bodyHtml = buildSoundGridHtml(board, visibleSounds);
   }
 
   appEl.innerHTML = `
@@ -448,9 +483,6 @@ function updateGridOnly() {
   if (!contentEl) return;
 
   const visibleSounds = getVisibleSounds();
-  const cols = [2, 3, 4].includes(board.columns) ? board.columns : 3;
-  const desktopCols = Math.min(5, cols + 1);
-  const wideCols = Math.min(6, cols + 2);
 
   if (visibleSounds.length === 0) {
     contentEl.innerHTML = `
@@ -466,39 +498,7 @@ function updateGridOnly() {
     return;
   }
 
-  contentEl.innerHTML = `
-    <div
-      class="sound-grid"
-      style="--cols:${cols};--cols-desktop:${desktopCols};--cols-wide:${wideCols};"
-    >
-      ${visibleSounds
-        .map((sound) => {
-          const isPlaying = state.playingIds.has(sound.id);
-          const progress = isPlaying ? Math.round((state.progressById[sound.id] || 0) * 100) : 0;
-          const accentStyle = sound.color ? ` style="--tile-accent:${escapeHtml(sound.color)}"` : '';
-          const colorClass = sound.color ? ' has-color' : '';
-          const playingClass = isPlaying ? ' is-playing' : '';
-          return `
-            <button
-              type="button"
-              class="sound-tile${colorClass}${playingClass}"
-              data-sound-id="${escapeHtml(sound.id)}"
-              ${accentStyle}
-              aria-label="${escapeHtml(sound.name)}"
-              aria-pressed="${isPlaying ? 'true' : 'false'}"
-            >
-              ${sound.loop ? `<span class="sound-tile-loop-badge" title="En bucle">${icons.loop}</span>` : ''}
-              <span class="sound-tile-icon">${isPlaying ? icons.stop : icons.play}</span>
-              <span class="sound-tile-label">${escapeHtml(sound.name)}</span>
-              <span class="sound-tile-progress" aria-hidden="true">
-                <span class="sound-tile-progress-bar" style="width:${progress}%"></span>
-              </span>
-            </button>
-          `;
-        })
-        .join('')}
-    </div>
-  `;
+  contentEl.innerHTML = buildSoundGridHtml(board, visibleSounds);
 }
 
 function syncPlayingUI() {
@@ -973,7 +973,7 @@ function openAddSoundModal() {
             ${icons.upload}
             <span>Pulsa para elegir uno o varios audios</span>
             <span style="font-size:0.8rem;color:var(--text-muted);">MP3, WAV, OGG, M4A, WebM, FLAC…</span>
-            <input id="modal-audio-file-input" type="file" accept="audio/*" multiple hidden />
+            <input id="modal-audio-file-input" type="file" accept="${AUDIO_ACCEPT_ATTR}" multiple hidden />
           </label>
           <div id="upload-file-summary" class="file-summary" hidden></div>
           <div id="upload-single-name-field" class="form-field" hidden>
@@ -1123,6 +1123,8 @@ function openAddSoundModal() {
                 recordNameInput.value = `Grabación ${new Date().toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })}`;
               }
               saveRecordBtn.disabled = false;
+            } else {
+              showToast('La grabación está vacía.', 'error');
             }
           }
         });
@@ -1133,19 +1135,21 @@ function openAddSoundModal() {
           saveRecordBtn.textContent = 'Guardando...';
           try {
             const arrayBuffer = await recordedData.blob.arrayBuffer();
-            const duration = recordedData.duration || (await audioEngine.decodeDuration(arrayBuffer));
+            const mimeType = recordedData.mimeType || 'audio/webm';
+            const ext = getExtensionFromMime(mimeType, 'grabacion.webm');
             const maxOrder = state.sounds.reduce((m, s) => Math.max(m, s.order ?? 0), -1);
             await addSound(
               board.id,
               {
                 name: recordNameInput.value.trim() || 'Grabación',
-                mimeType: recordedData.mimeType || 'audio/webm',
-                fileName: 'grabacion.webm',
-                duration,
+                mimeType,
+                fileName: `grabacion.${ext}`,
+                duration: Number.isFinite(recordedData.duration) ? recordedData.duration : 0,
                 order: maxOrder + 1,
               },
               arrayBuffer
             );
+            navigator.storage?.persist?.().catch(() => {});
             await Promise.all([loadBoardSounds(board.id), refreshBoardsAndCounts()]);
             closeModal();
             render();
@@ -1316,6 +1320,10 @@ function openSoundActionsModal(soundId) {
               loop: loopEnabled,
               color: selectedColor,
             });
+            audioEngine.updateSoundParams(sound.id, {
+              volume: volumePct / 100,
+              loop: loopEnabled,
+            });
             await loadBoardSounds(sound.boardId);
             closeModal();
             render();
@@ -1329,44 +1337,69 @@ function openSoundActionsModal(soundId) {
   );
 }
 
-async function importAudioFiles(boardId, fileList, singleCustomName = null) {
-  const files = Array.from(fileList || []).filter(
-    (f) => f && (f.type.startsWith('audio/') || /\.(mp3|wav|ogg|opus|m4a|aac|flac|webm)$/i.test(f.name))
-  );
-  if (files.length === 0) {
-    showToast('No se seleccionaron archivos de audio válidos.', 'error');
+async function importAudioFiles(boardId, fileList, singleCustomName = null, { strictFilter = false } = {}) {
+  const rawFiles = Array.from(fileList || []).filter(Boolean);
+  const validFiles = rawFiles.filter((f) => isSupportedAudioFile(f, { strict: strictFilter }));
+  const skippedCount = rawFiles.length - validFiles.length;
+
+  if (validFiles.length === 0) {
+    showToast('No se encontraron archivos de audio compatibles.', 'error');
     return;
   }
 
   let maxOrder = state.sounds.reduce((m, s) => Math.max(m, s.order ?? 0), -1);
   let added = 0;
+  let failed = 0;
 
-  for (const file of files) {
-    // Read bytes completely BEFORE opening any IndexedDB transaction
-    const arrayBuffer = await file.arrayBuffer();
-    const duration = await audioEngine.decodeDuration(arrayBuffer);
-    const title = files.length === 1 && singleCustomName
-      ? singleCustomName
-      : cleanFileNameToTitle(file.name);
+  for (const file of validFiles) {
+    try {
+      // Read bytes completely BEFORE opening any IndexedDB transaction
+      const arrayBuffer = await file.arrayBuffer();
+      if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+        failed += 1;
+        continue;
+      }
 
-    maxOrder += 1;
-    await addSound(
-      boardId,
-      {
-        name: title,
-        mimeType: file.type || 'audio/mpeg',
-        fileName: file.name,
-        duration,
-        order: maxOrder,
-      },
-      arrayBuffer
-    );
-    added += 1;
+      const title = validFiles.length === 1 && singleCustomName
+        ? singleCustomName
+        : cleanFileNameToTitle(file.name);
+
+      maxOrder += 1;
+      await addSound(
+        boardId,
+        {
+          name: title,
+          mimeType: file.type || 'audio/mpeg',
+          fileName: file.name,
+          duration: 0,
+          order: maxOrder,
+        },
+        arrayBuffer
+      );
+      added += 1;
+    } catch (err) {
+      failed += 1;
+      console.warn('No se pudo importar archivo de audio:', file?.name, err);
+    }
   }
 
-  await Promise.all([loadBoardSounds(boardId), refreshBoardsAndCounts()]);
-  render();
-  showToast(added === 1 ? '1 sonido añadido' : `${added} sonidos añadidos`);
+  if (added > 0) {
+    navigator.storage?.persist?.().catch(() => {});
+    await refreshBoardsAndCounts();
+    if (state.currentBoardId === boardId) {
+      await loadBoardSounds(boardId);
+    }
+    render();
+  }
+
+  const totalNotAdded = failed + skippedCount;
+  if (added === 0) {
+    showToast('No se pudieron leer los archivos seleccionados.', 'error');
+  } else if (totalNotAdded > 0) {
+    showToast(`${added} añadidos (${totalNotAdded} omitidos o con error)`);
+  } else {
+    showToast(added === 1 ? '1 sonido añadido' : `${added} sonidos añadidos`);
+  }
 }
 
 async function moveSoundByOffset(soundId, delta) {
@@ -1529,10 +1562,19 @@ async function handleAction(action, target) {
 }
 
 // Event delegation for clicks
+let backdropPointerDown = false;
+
+document.addEventListener('pointerdown', (event) => {
+  backdropPointerDown = Boolean(event.target.matches?.('[data-modal-backdrop="true"]'));
+}, true);
+
 document.addEventListener('click', async (event) => {
-  // Backdrop click closes modal
+  // Backdrop click closes modal only if pointer started on the backdrop itself
   if (event.target.matches('[data-modal-backdrop="true"]')) {
-    closeModal();
+    if (backdropPointerDown) {
+      closeModal();
+    }
+    backdropPointerDown = false;
     return;
   }
 
@@ -1540,6 +1582,7 @@ document.addEventListener('click', async (event) => {
   const moveBtn = event.target.closest('[data-move-sound]');
   if (moveBtn) {
     event.stopPropagation();
+    if (moveBtn.disabled) return;
     const dir = moveBtn.getAttribute('data-move-sound');
     const id = moveBtn.getAttribute('data-move-id');
     await moveSoundByOffset(id, dir === 'left' ? -1 : 1);
@@ -1556,8 +1599,8 @@ document.addEventListener('click', async (event) => {
   // Sound tile tap
   const soundTile = event.target.closest('.sound-tile');
   if (soundTile) {
-    if (state.suppressNextClick) {
-      state.suppressNextClick = false;
+    if (performance.now() < state.suppressTileClickUntil) {
+      state.suppressTileClickUntil = 0;
       return;
     }
     const soundId = soundTile.getAttribute('data-sound-id');
@@ -1654,6 +1697,7 @@ document.addEventListener('click', async (event) => {
 // Keyboard accessibility for board cards
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
+    resetDropOverlay();
     if (modalRoot.children.length > 0) closeModal();
     else if (state.openMenu) closeMenu();
     else if (state.drawerOpen) closeDrawer();
@@ -1676,15 +1720,30 @@ document.addEventListener('contextmenu', (event) => {
   const tile = event.target.closest('.sound-tile');
   if (!tile) return;
   event.preventDefault();
-  openSoundActionsModal(tile.getAttribute('data-sound-id'));
+  cancelLongPress();
+  const soundId = tile.getAttribute('data-sound-id');
+  if (
+    state.lastLongPress.id === soundId &&
+    performance.now() - state.lastLongPress.at < 600
+  ) {
+    return;
+  }
+  openSoundActionsModal(soundId);
 });
 
-// Long-press for mobile (canceled if scrolling >10px)
+// Long-press for mobile (canceled if scrolling >10px or second finger touches)
 let longPressTimer = null;
 let pressStartX = 0;
 let pressStartY = 0;
 
 document.addEventListener('pointerdown', (event) => {
+  if (state.suppressTileClickUntil && performance.now() >= state.suppressTileClickUntil) {
+    state.suppressTileClickUntil = 0;
+  }
+  if (!event.isPrimary) {
+    cancelLongPress();
+    return;
+  }
   if (event.pointerType === 'mouse' && event.button !== 0) return;
   const tile = event.target.closest('.sound-tile');
   if (!tile || state.editMode) return;
@@ -1694,7 +1753,9 @@ document.addEventListener('pointerdown', (event) => {
 
   clearTimeout(longPressTimer);
   longPressTimer = setTimeout(() => {
-    state.suppressNextClick = true;
+    const now = performance.now();
+    state.suppressTileClickUntil = now + 800;
+    state.lastLongPress = { id: soundId, at: now };
     longPressTimer = null;
     if (navigator.vibrate) navigator.vibrate(15);
     openSoundActionsModal(soundId);
@@ -1723,6 +1784,13 @@ document.addEventListener('pointercancel', cancelLongPress);
 // Drag & Drop reordering in edit mode + OS file drag-and-drop import
 let fileDragDepth = 0;
 
+function resetDropOverlay() {
+  fileDragDepth = 0;
+  dropOverlay.hidden = true;
+}
+
+window.addEventListener('blur', resetDropOverlay);
+
 document.addEventListener('dragstart', (event) => {
   const tile = event.target.closest('.sound-tile[draggable="true"]');
   if (!tile || !state.editMode) return;
@@ -1733,6 +1801,7 @@ document.addEventListener('dragstart', (event) => {
 });
 
 document.addEventListener('dragend', () => {
+  resetDropOverlay();
   state.dragSourceId = null;
   document.querySelectorAll('.sound-tile.is-dragging, .sound-tile.is-drag-over').forEach((el) => {
     el.classList.remove('is-dragging', 'is-drag-over');
@@ -1791,43 +1860,44 @@ document.addEventListener('drop', async (event) => {
     return;
   }
 
-  fileDragDepth = 0;
-  dropOverlay.hidden = true;
+  resetDropOverlay();
   const board = getCurrentBoard();
   if (board && event.dataTransfer?.files?.length) {
     event.preventDefault();
     try {
-      await importAudioFiles(board.id, event.dataTransfer.files);
+      await importAudioFiles(board.id, event.dataTransfer.files, null, { strictFilter: true });
     } catch (err) {
       showToast(err.message || 'No se pudieron importar los archivos.', 'error');
     }
   }
 });
 
-// Hidden file inputs
+// Hidden file inputs — reset value in finally so Android/iOS content:// URIs stay readable
 inputMultipleAudio.addEventListener('change', async () => {
   const board = getCurrentBoard();
   const files = Array.from(inputMultipleAudio.files || []);
-  inputMultipleAudio.value = '';
-  if (!board || files.length === 0) return;
   try {
+    if (!board || files.length === 0) return;
     await importAudioFiles(board.id, files);
   } catch (err) {
     showToast(err.message || 'No se pudieron añadir los archivos.', 'error');
+  } finally {
+    inputMultipleAudio.value = '';
   }
 });
 
 inputReplaceAudio.addEventListener('change', async () => {
   const soundId = state.replacingSoundId;
   const file = inputReplaceAudio.files?.[0];
-  inputReplaceAudio.value = '';
   state.replacingSoundId = null;
-  if (!soundId || !file) return;
 
   try {
+    if (!soundId || !file) return;
     const arrayBuffer = await file.arrayBuffer();
-    const duration = await audioEngine.decodeDuration(arrayBuffer);
-    await replaceSoundAudio(soundId, arrayBuffer, file.type || 'audio/mpeg', file.name, duration);
+    if (!arrayBuffer || arrayBuffer.byteLength === 0) {
+      throw new Error('El archivo de audio está vacío.');
+    }
+    await replaceSoundAudio(soundId, arrayBuffer, file.type || 'audio/mpeg', file.name, 0);
     audioEngine.evict(soundId);
     const board = getCurrentBoard();
     if (board) {
@@ -1838,20 +1908,23 @@ inputReplaceAudio.addEventListener('change', async () => {
     showToast('Audio reemplazado');
   } catch (err) {
     showToast(err.message || 'No se pudo reemplazar el audio.', 'error');
+  } finally {
+    inputReplaceAudio.value = '';
   }
 });
 
 inputImportBackup.addEventListener('change', async () => {
   const file = inputImportBackup.files?.[0];
-  inputImportBackup.value = '';
-  if (!file) return;
   try {
+    if (!file) return;
     const { boardsCount, soundsCount } = await importBackupFile(file);
     await refreshBoardsAndCounts();
     render();
     showToast(`Importado: ${boardsCount} soundboard(s) y ${soundsCount} sonido(s)`);
   } catch (err) {
     showToast(err.message || 'No se pudo importar la copia de seguridad.', 'error');
+  } finally {
+    inputImportBackup.value = '';
   }
 });
 
