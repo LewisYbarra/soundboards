@@ -1,4 +1,4 @@
-const CACHE_NAME = 'soundboard-shell-v1';
+const CACHE_NAME = 'soundboards-shell-v2';
 
 const APP_SHELL = [
   './',

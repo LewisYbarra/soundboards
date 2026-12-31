@@ -1,4 +1,4 @@
-# Soundboard (PWA)
+# Soundboards
 
 Una **Progressive Web App (PWA)** sencilla, rápida y **100% offline** para crear soundboards personalizados con tus propios sonidos, sin dependencias externas ni backend.
 
@@ -45,4 +45,3 @@ npm test
 ## Despliegue
 
 Es una aplicación completamente estática: sube los archivos del proyecto (`index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/`) a cualquier hosting estático con **HTTPS** (GitHub Pages, Netlify, Cloudflare Pages, Vercel, etc.) y funcionará sin configuración adicional.
-"# soundboards" 

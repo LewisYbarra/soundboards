@@ -94,7 +94,7 @@ export async function exportBoardsBackup(boardIds = null) {
   const dateTag = new Date().toISOString().slice(0, 10);
   const baseName = targetBoards.length === 1
     ? `soundboard-${sanitizeDownloadName(targetBoards[0].name)}-${dateTag}`
-    : `soundboard-backup-${dateTag}`;
+    : `soundboards-backup-${dateTag}`;
 
   return { blob, fileName: `${baseName}.zip`, boardsCount: manifestBoards.length, soundsCount: manifestSounds.length };
 }
@@ -156,7 +156,7 @@ export async function importBackupFile(file) {
     !Array.isArray(manifest.boards) ||
     !Array.isArray(manifest.sounds)
   ) {
-    throw new Error('El archivo no es una copia de seguridad válida de Soundboard.');
+    throw new Error('El archivo no es una copia de seguridad válida de Soundboards.');
   }
 
   const boardIdMap = new Map();

@@ -1,6 +1,6 @@
 {
-  "name": "Soundboard",
-  "short_name": "Soundboard",
+  "name": "Soundboards",
+  "short_name": "Soundboards",
   "lang": "es",
   "description": "Crea soundboards personalizados con tus propios sonidos, 100% offline.",
   "start_url": "./",

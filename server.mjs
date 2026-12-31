@@ -126,5 +126,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Soundboard PWA disponible en http://${HOST}:${PORT}`);
+  console.log(`Soundboards PWA disponible en http://${HOST}:${PORT}`);
 });

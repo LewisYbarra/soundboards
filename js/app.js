@@ -269,7 +269,7 @@ function renderHomeView() {
 
   appEl.innerHTML = `
     <header class="topbar">
-      <h1 class="topbar-title">Soundboard</h1>
+      <h1 class="topbar-title">Soundboards</h1>
       <div class="topbar-actions">
         <button type="button" class="icon-btn" data-action="toggle-home-menu" aria-label="Más opciones" title="Más opciones">
           ${icons.moreVert}
@@ -538,7 +538,7 @@ function renderDrawer() {
     <div class="drawer-backdrop" data-action="close-drawer"></div>
     <aside class="drawer-panel" aria-label="Menú de soundboards">
       <div class="drawer-header">
-        <h2 class="drawer-title">Soundboard</h2>
+        <h2 class="drawer-title">Soundboards</h2>
         <button type="button" class="icon-btn" data-action="close-drawer" aria-label="Cerrar menú">${icons.close}</button>
       </div>
       <div class="drawer-list">
@@ -1870,7 +1870,7 @@ window.addEventListener('beforeinstallprompt', (event) => {
 
 window.addEventListener('appinstalled', () => {
   state.deferredInstallPrompt = null;
-  showToast('Soundboard instalada correctamente');
+  showToast('Soundboards instalada correctamente');
 });
 
 // Hash routing
